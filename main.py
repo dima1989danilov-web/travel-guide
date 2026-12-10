@@ -10,6 +10,8 @@ import folium
 import folium.plugins as plugins
 from streamlit_folium import st_folium
 from statistics import mean
+from geopy.geocoders import Nominatim
+from geopy.exc import GeocoderTimedOut
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
@@ -18,7 +20,6 @@ st.set_page_config(page_title="ИИ-Гид", layout="wide", page_icon="🗺️")
 st.title("🗺️ Умный туристический гид")
 st.write("Введите город и ваши интересы, а я составлю маршрут и покажу его на карте!")
 
-# --- Инициализация памяти для сохранения введенных данных ---
 if 'city_input' not in st.session_state:
     st.session_state['city_input'] = "Москва"
 if 'interests_input' not in st.session_state:
@@ -51,7 +52,6 @@ client = get_gigachat_client()
 with st.form("route_form"):
     col1, col2 = st.columns(2)
     with col1:
-        # Используем key для привязки к session_state
         city = st.text_input("В каком городе планируете прогулку?", key="city_input")
     with col2:
         interests = st.text_input("Ваши интересы?", key="interests_input")
@@ -63,11 +63,26 @@ if submit_btn:
     if not city:
         st.warning("Пожалуйста, введите город.")
     else:
-        with st.spinner("ИИ прокладывает маршрут и ищет координаты..."):
+        with st.spinner("Определяем координаты города и прокладываем маршрут..."):
+            # 1. Определяем реальные координаты города через OpenStreetMap
+            geolocator = Nominatim(user_agent="travel_guide_app")
+            city_coords = None
+            try:
+                location = geolocator.geocode(city + ", Россия", timeout=10)
+                if location:
+                    city_coords = (location.latitude, location.longitude)
+            except Exception:
+                pass # Если не удалось найти, работаем по-старому
+
+            # Если нашли координаты города, передаем их ИИ в промпт
+            coords_prompt = ""
+            if city_coords:
+                coords_prompt = f"Центр города {city} находится по координатам {city_coords[0]}, {city_coords[1]}. Ищи места СТРОГО в радиусе 10 км от этой точки."
+
             system_prompt = f"""
             Ты — профессиональный туристический гид. Составь логичный пеший маршрут по городу {city} на основе интересов: {interests}.
-            ВАЖНО: Все места и координаты должны находиться СТРОГО в городе {city} (или его окрестностях). 
-            КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО использовать координаты Москвы (55.75, 37.61) или любого другого города, если пользователь запросил {city}!
+            {coords_prompt}
+            КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО использовать места из Москвы, если пользователь запросил {city}!
             Верни ответ СТРОГО в формате JSON (без лишнего текста, без markdown-разметки ```json).
             Формат:
             [
@@ -81,7 +96,7 @@ if submit_btn:
                 response = client.chat.completions.create(
                     model="GigaChat-2",
                     messages=[{"role": "user", "content": system_prompt}],
-                    temperature=0.2
+                    temperature=0.1 # Снизили до минимума для точности
                 )
                 answer = response.choices[0].message.content
                 
@@ -91,6 +106,7 @@ if submit_btn:
                 if len(places) > 0:
                     st.session_state['route_places'] = places
                     st.session_state['route_city'] = city
+                    st.session_state['city_coords'] = city_coords
                 else:
                     st.error("ИИ не смог найти места. Попробуйте изменить интересы.")
                     if 'route_places' in st.session_state:
@@ -111,11 +127,18 @@ if 'route_places' in st.session_state and st.session_state['route_places']:
     for i, place in enumerate(places):
         st.write(f"**{i+1}. {place['name']}** — {place['desc']}")
     
-    # Умное центрирование карты
-    avg_lat = mean([p['lat'] for p in places])
-    avg_lon = mean([p['lon'] for p in places])
+    # Берем координаты города для центра карты (если они есть)
+    saved_city_coords = st.session_state.get('city_coords')
     
-    m = folium.Map(location=[avg_lat, avg_lon], zoom_start=14)
+    if saved_city_coords:
+        # Если нашли город, ставим карту ровно на него
+        center_lat, center_lon = saved_city_coords
+    else:
+        # Иначе берем среднее от точек ИИ
+        center_lat = mean([p['lat'] for p in places])
+        center_lon = mean([p['lon'] for p in places])
+    
+    m = folium.Map(location=[center_lat, center_lon], zoom_start=14)
     
     # Кнопка "Показать мое местоположение"
     plugins.LocateControl(
@@ -137,9 +160,7 @@ if 'route_places' in st.session_state and st.session_state['route_places']:
     
     folium.PolyLine(coordinates, color="blue", weight=3, opacity=0.8).add_to(m)
     
-    # Автоматическое масштабирование
     if len(coordinates) > 1:
         m.fit_bounds(coordinates)
     
-    # returned_objects=[] защищает от перезапуска
     st_folium(m, width=800, height=500, returned_objects=[])
