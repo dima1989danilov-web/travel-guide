@@ -82,42 +82,51 @@ if submit_btn:
                 places = json.loads(clean_json)
                 
                 if len(places) > 0:
-                    st.success("Маршрут готов!")
-                    
-                    # Выводим список мест
-                    st.subheader("📍 Ваш маршрут:")
-                    for i, place in enumerate(places):
-                        st.write(f"**{i+1}. {place['name']}** — {place['desc']}")
-                    
-                    # Создаем карту (центр - первая точка)
-                    start_lat = places[0]['lat']
-                    start_lon = places[0]['lon']
-                    m = folium.Map(location=[start_lat, start_lon], zoom_start=13)
-                    
-                    # Добавляем точки на карту
-                    coordinates = []
-                    for i, place in enumerate(places):
-                        coordinates.append([place['lat'], place['lon']])
-                        
-                        # Красивая иконка с номером
-                        folium.Marker(
-                            location=[place['lat'], place['lon']],
-                            popup=f"<b>{i+1}. {place['name']}</b><br>{place['desc']}",
-                            tooltip=place['name'],
-                            icon=folium.Icon(color='red', icon='info-sign')
-                        ).add_to(m)
-                    
-                    # Рисуем линии маршрута
-                    folium.PolyLine(coordinates, color="blue", weight=3, opacity=0.8).add_to(m)
-                    
-                    # Выводим карту в Streamlit
-                    st_folium(m, width=800, height=500)
-                    
+                    # СОХРАНЯЕМ РЕЗУЛЬТАТ В ПАМЯТЬ, ЧТОБЫ КАРТА НЕ ИСЧЕЗАЛА
+                    st.session_state['route_places'] = places
+                    st.session_state['route_city'] = city
                 else:
                     st.error("ИИ не смог найти места по вашему запросу. Попробуйте изменить интересы.")
+                    if 'route_places' in st.session_state:
+                        del st.session_state['route_places']
                     
             except json.JSONDecodeError:
                 st.error("Ошибка формата: ИИ вернул данные не в том виде. Попробуйте еще раз.")
                 st.write("Ответ ИИ:", answer) # Для отладки
             except Exception as e:
                 st.error(f"Произошла ошибка: {e}")
+
+# --- ОТРИСОВКА РЕЗУЛЬТАТОВ (ВНЕ БЛОКА НАЖАТИЯ КНОПКИ) ---
+# Этот блок срабатывает, если в памяти есть сохраненный маршрут
+if 'route_places' in st.session_state and st.session_state['route_places']:
+    places = st.session_state['route_places']
+    st.success(f"Маршрут по городу {st.session_state.get('route_city', '')} готов!")
+    
+    # Выводим список мест
+    st.subheader("📍 Ваш маршрут:")
+    for i, place in enumerate(places):
+        st.write(f"**{i+1}. {place['name']}** — {place['desc']}")
+    
+    # Создаем карту (центр - первая точка)
+    start_lat = places[0]['lat']
+    start_lon = places[0]['lon']
+    m = folium.Map(location=[start_lat, start_lon], zoom_start=13)
+    
+    # Добавляем точки на карту
+    coordinates = []
+    for i, place in enumerate(places):
+        coordinates.append([place['lat'], place['lon']])
+        
+        # Красивая иконка
+        folium.Marker(
+            location=[place['lat'], place['lon']],
+            popup=f"<b>{i+1}. {place['name']}</b><br>{place['desc']}",
+            tooltip=place['name'],
+            icon=folium.Icon(color='red', icon='info-sign')
+        ).add_to(m)
+    
+    # Рисуем линии маршрута
+    folium.PolyLine(coordinates, color="blue", weight=3, opacity=0.8).add_to(m)
+    
+    # Выводим карту в Streamlit (returned_objects=[] не дает карте перезапускать страницу)
+    st_folium(m, width=800, height=500, returned_objects=[])
