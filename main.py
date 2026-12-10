@@ -8,6 +8,7 @@ import json
 import re
 import folium
 from streamlit_folium import st_folium
+from statistics import mean
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
@@ -55,69 +56,64 @@ if submit_btn:
         st.warning("Пожалуйста, введите город.")
     else:
         with st.spinner("ИИ прокладывает маршрут и ищет координаты..."):
-            # Жесткий промпт, чтобы ИИ выдал строго JSON
+            # Усиленный промпт с защитой от подмены города
             system_prompt = f"""
             Ты — профессиональный туристический гид. Составь логичный пеший маршрут по городу {city} на основе интересов: {interests}.
+            ВАЖНО: Все места и координаты должны находиться СТРОГО в городе {city} (или его окрестностях). 
+            КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО использовать координаты Москвы (55.75, 37.61) или любого другого города, если пользователь запросил {city}!
             Верни ответ СТРОГО в формате JSON (без лишнего текста, без markdown-разметки ```json).
             Формат:
             [
-              {{"name": "Название места 1", "lat": 55.7558, "lon": 37.6173, "desc": "Краткое описание"}},
-              {{"name": "Название места 2", "lat": 55.7601, "lon": 37.6185, "desc": "Краткое описание"}}
+              {{"name": "Название места 1", "lat": 55.3838, "lon": 36.7242, "desc": "Краткое описание"}},
+              {{"name": "Название места 2", "lat": 55.3845, "lon": 36.7280, "desc": "Краткое описание"}}
             ]
-            Обязательно используй реальные координаты (широту и долготу) этих мест. Сделай 4-5 точек.
+            Сделай 4-5 точек. Используй реальные координаты (широту и долготу) этих мест.
             """
             
             try:
                 response = client.chat.completions.create(
                     model="GigaChat-2",
                     messages=[{"role": "user", "content": system_prompt}],
-                    temperature=0.3
+                    temperature=0.2 # Чуть снизили температуру для большей точности
                 )
                 answer = response.choices[0].message.content
                 
-                # Очищаем ответ от возможных маркдаун-тегов, которые может добавить ИИ
                 clean_json = re.sub(r'```json\n?|\n?```', '', answer).strip()
-                
-                # Парсим JSON
                 places = json.loads(clean_json)
                 
                 if len(places) > 0:
-                    # СОХРАНЯЕМ РЕЗУЛЬТАТ В ПАМЯТЬ, ЧТОБЫ КАРТА НЕ ИСЧЕЗАЛА
                     st.session_state['route_places'] = places
                     st.session_state['route_city'] = city
                 else:
-                    st.error("ИИ не смог найти места по вашему запросу. Попробуйте изменить интересы.")
+                    st.error("ИИ не смог найти места. Попробуйте изменить интересы.")
                     if 'route_places' in st.session_state:
                         del st.session_state['route_places']
                     
             except json.JSONDecodeError:
                 st.error("Ошибка формата: ИИ вернул данные не в том виде. Попробуйте еще раз.")
-                st.write("Ответ ИИ:", answer) # Для отладки
+                st.write("Ответ ИИ:", answer)
             except Exception as e:
                 st.error(f"Произошла ошибка: {e}")
 
-# --- ОТРИСОВКА РЕЗУЛЬТАТОВ (ВНЕ БЛОКА НАЖАТИЯ КНОПКИ) ---
-# Этот блок срабатывает, если в памяти есть сохраненный маршрут
+# --- Отрисовка результатов ---
 if 'route_places' in st.session_state and st.session_state['route_places']:
     places = st.session_state['route_places']
     st.success(f"Маршрут по городу {st.session_state.get('route_city', '')} готов!")
     
-    # Выводим список мест
     st.subheader("📍 Ваш маршрут:")
     for i, place in enumerate(places):
         st.write(f"**{i+1}. {place['name']}** — {place['desc']}")
     
-    # Создаем карту (центр - первая точка)
-    start_lat = places[0]['lat']
-    start_lon = places[0]['lon']
-    m = folium.Map(location=[start_lat, start_lon], zoom_start=13)
+    # Умное центрирование карты по средним координатам всех точек
+    avg_lat = mean([p['lat'] for p in places])
+    avg_lon = mean([p['lon'] for p in places])
     
-    # Добавляем точки на карту
+    m = folium.Map(location=[avg_lat, avg_lon], zoom_start=14)
+    
     coordinates = []
     for i, place in enumerate(places):
         coordinates.append([place['lat'], place['lon']])
         
-        # Красивая иконка
         folium.Marker(
             location=[place['lat'], place['lon']],
             popup=f"<b>{i+1}. {place['name']}</b><br>{place['desc']}",
@@ -125,8 +121,10 @@ if 'route_places' in st.session_state and st.session_state['route_places']:
             icon=folium.Icon(color='red', icon='info-sign')
         ).add_to(m)
     
-    # Рисуем линии маршрута
     folium.PolyLine(coordinates, color="blue", weight=3, opacity=0.8).add_to(m)
     
-    # Выводим карту в Streamlit (returned_objects=[] не дает карте перезапускать страницу)
+    # Автоматически подстраиваем масштаб под все маркеры
+    if len(coordinates) > 1:
+        m.fit_bounds(coordinates)
+    
     st_folium(m, width=800, height=500, returned_objects=[])
