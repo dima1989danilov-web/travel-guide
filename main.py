@@ -7,6 +7,7 @@ import httpx
 import json
 import re
 import folium
+import folium.plugins as plugins
 from streamlit_folium import st_folium
 from statistics import mean
 
@@ -16,6 +17,12 @@ st.set_page_config(page_title="ИИ-Гид", layout="wide", page_icon="🗺️")
 
 st.title("🗺️ Умный туристический гид")
 st.write("Введите город и ваши интересы, а я составлю маршрут и покажу его на карте!")
+
+# --- Инициализация памяти для сохранения введенных данных ---
+if 'city_input' not in st.session_state:
+    st.session_state['city_input'] = "Москва"
+if 'interests_input' not in st.session_state:
+    st.session_state['interests_input'] = "Архитектура, кофейни, парки"
 
 # --- Подключение к GigaChat ---
 @st.cache_resource(ttl=1500, show_spinner=False)
@@ -44,9 +51,10 @@ client = get_gigachat_client()
 with st.form("route_form"):
     col1, col2 = st.columns(2)
     with col1:
-        city = st.text_input("В каком городе планируете прогулку?", "Москва")
+        # Используем key для привязки к session_state
+        city = st.text_input("В каком городе планируете прогулку?", key="city_input")
     with col2:
-        interests = st.text_input("Ваши интересы?", "Архитектура, кофейни, парки")
+        interests = st.text_input("Ваши интересы?", key="interests_input")
     
     submit_btn = st.form_submit_button("Построить маршрут", type="primary")
 
@@ -56,7 +64,6 @@ if submit_btn:
         st.warning("Пожалуйста, введите город.")
     else:
         with st.spinner("ИИ прокладывает маршрут и ищет координаты..."):
-            # Усиленный промпт с защитой от подмены города
             system_prompt = f"""
             Ты — профессиональный туристический гид. Составь логичный пеший маршрут по городу {city} на основе интересов: {interests}.
             ВАЖНО: Все места и координаты должны находиться СТРОГО в городе {city} (или его окрестностях). 
@@ -74,7 +81,7 @@ if submit_btn:
                 response = client.chat.completions.create(
                     model="GigaChat-2",
                     messages=[{"role": "user", "content": system_prompt}],
-                    temperature=0.2 # Чуть снизили температуру для большей точности
+                    temperature=0.2
                 )
                 answer = response.choices[0].message.content
                 
@@ -104,11 +111,18 @@ if 'route_places' in st.session_state and st.session_state['route_places']:
     for i, place in enumerate(places):
         st.write(f"**{i+1}. {place['name']}** — {place['desc']}")
     
-    # Умное центрирование карты по средним координатам всех точек
+    # Умное центрирование карты
     avg_lat = mean([p['lat'] for p in places])
     avg_lon = mean([p['lon'] for p in places])
     
     m = folium.Map(location=[avg_lat, avg_lon], zoom_start=14)
+    
+    # Кнопка "Показать мое местоположение"
+    plugins.LocateControl(
+        position='topleft',
+        drawCircle=True,
+        strings={"title": "Показать мое местоположение"}
+    ).add_to(m)
     
     coordinates = []
     for i, place in enumerate(places):
@@ -123,8 +137,9 @@ if 'route_places' in st.session_state and st.session_state['route_places']:
     
     folium.PolyLine(coordinates, color="blue", weight=3, opacity=0.8).add_to(m)
     
-    # Автоматически подстраиваем масштаб под все маркеры
+    # Автоматическое масштабирование
     if len(coordinates) > 1:
         m.fit_bounds(coordinates)
     
+    # returned_objects=[] защищает от перезапуска
     st_folium(m, width=800, height=500, returned_objects=[])
