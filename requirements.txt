@@ -4,3 +4,4 @@ requests
 httpx
 streamlit-folium
 folium
+geopy
