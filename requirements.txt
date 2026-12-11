@@ -2,6 +2,4 @@ streamlit
 openai
 requests
 httpx
-streamlit-folium
-folium
-geopy
+pillow
