@@ -163,7 +163,7 @@ with tab1:
                 """
                 try:
                     response = client.chat.completions.create(
-                        model="GigaChat-Pro", # Для фото нужна Pro или Max
+                        model="GigaChat-2-Max",", # Для фото нужна Pro или Max
                         messages=[
                             {"role": "user", "content": [
                                 {"type": "text", "text": system_prompt},
