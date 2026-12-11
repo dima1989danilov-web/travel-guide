@@ -6,10 +6,10 @@ import urllib3
 import httpx
 import json
 import re
-import base64
 from PIL import Image
 import io
 from datetime import date
+import time
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
@@ -18,14 +18,12 @@ st.set_page_config(page_title="AI-Диетолог", layout="wide", page_icon="�
 # --- КРАСИВЫЙ ДИЗАЙН (CSS) ---
 st.markdown("""
 <style>
-    /* Стили для карточек с цифрами */
     .stMetric {
         background-color: #f0f2f6;
         padding: 15px;
         border-radius: 10px;
         box-shadow: 0 4px 6px rgba(0,0,0,0.1);
     }
-    /* Стили для главной кнопки анализа */
     .stButton>button {
         width: 100%;
         border-radius: 8px;
@@ -41,7 +39,7 @@ st.markdown("""
         background-color: #1B5E20;
         color: white;
     }
-    /* Увеличиваем окно камеры и делаем ему красивую рамку */
+    /* Увеличиваем окно камеры */
     div[data-testid="stCameraInput"] {
         border: 3px solid #2E7D32;
         border-radius: 15px;
@@ -49,7 +47,6 @@ st.markdown("""
         background-color: #ffffff;
         box-shadow: 0 8px 16px rgba(0,0,0,0.1);
     }
-    /* Делаем изображение камеры максиммально широким */
     div[data-testid="stCameraInput"] video, 
     div[data-testid="stCameraInput"] img {
         border-radius: 10px;
@@ -126,8 +123,9 @@ with st.sidebar:
     with st.form("profile_form"):
         gender = st.radio("Пол", ["Мужской", "Женский"])
         age = st.number_input("Возраст", 10, 100, 30)
-        weight = st.number_input("Вес (кг)", 30.0, 200.0, 70.0, step=0.5)
-        height = st.number_input("Рост (см)", 100.0, 250.0, 175.0)
+        weight = st.number_input("Вес (кг)", 30, 200, 70)
+        # Изменили рост на целые числа!
+        height = st.number_input("Рост (см)", 100, 250, 175)
         activity = st.selectbox("Активность", [
             "Сидячий (мало движений)", 
             "Легкая активность (1-3 дня/нед)", 
@@ -156,33 +154,25 @@ tab1, tab2 = st.tabs(["📸 Сканер еды", "📊 Дневник пита�
 with tab1:
     st.subheader("Сфотографируйте блюдо")
     
-    # Делаем две колонки. Камера будет занимать 60% экрана, чтобы была большой.
+    # Камера на 60% ширины, загрузка файла на 40%
     col_cam, col_info = st.columns([3, 2])
     
     with col_cam:
-        # Камера с красивой рамкой (за счет CSS выше)
         img_file = st.camera_input("Наведите камеру на еду", label_visibility="collapsed")
         
     with col_info:
         st.write("### Или загрузите фото")
         uploaded_file = st.file_uploader("Выберите файл с устройства", type=["jpg", "jpeg", "png"])
         
-        # Приоритет отдаем загруженному файлу, если он есть
         if uploaded_file is not None:
             img_file = uploaded_file
             
     if img_file is not None:
         image = Image.open(img_file)
         image = image.convert('RGB')
-        buffered = io.BytesIO()
-        image.save(buffered, format="JPEG")
-        
-        # ОЧИЩАЕМ BASE64 ОТ ЛИШНИХ СИМВОЛОВ (частая причина ошибки 400)
-        base64_image = base64.b64encode(buffered.getvalue()).decode('utf-8').strip()
         
         st.divider()
         
-        # Показываем картинку по центру
         _, col_img, _ = st.columns([1, 2, 1])
         with col_img:
             st.image(image, caption="Ваше блюдо", use_container_width=True)
@@ -202,22 +192,55 @@ with tab1:
                       "carbs_100g": 20.1
                     }
                     """
+                    
                     try:
-                        # Пробуем модель GigaChat-Max (или GigaChat-Pro)
-                        # Библиотека openai отправляет картинку как data:image/jpeg;base64,...
+                        # ШАГ 1: Готовим картинку и загружаем её через Files API GigaChat
+                        buffered = io.BytesIO()
+                        image.save(buffered, format="JPEG")
+                        img_bytes = buffered.getvalue()
+                        
+                        token = client.api_key
+                        headers = {'Authorization': f'Bearer {token}'}
+                        files_url = "https://api.giga.chat/v1/files"
+                        
+                        # Загружаем файл
+                        files = {'file': ('food.jpg', img_bytes, 'image/jpeg')}
+                        data = {'purpose': 'general'}
+                        upload_resp = requests.post(files_url, headers=headers, files=files, data=data, verify=False)
+                        
+                        if upload_resp.status_code != 200:
+                            st.error(f"Ошибка загрузки фото: {upload_resp.text}")
+                            st.stop()
+                            
+                        file_id = upload_resp.json()['id']
+                        
+                        # ШАГ 2: Ждем, пока сервер обработает изображение (максимум 10 секунд)
+                        status_placeholder = st.empty()
+                        status_placeholder.info("Сервер обрабатывает фото...")
+                        
+                        for _ in range(10):
+                            status_resp = requests.get(f"{files_url}/{file_id}", headers=headers, verify=False)
+                            if status_resp.json().get('status') == 'success':
+                                status_placeholder.empty()
+                                break
+                            time.sleep(1)
+                        else:
+                            status_placeholder.empty()
+                            st.warning("Обработка фото заняла слишком много времени, пробуем отправить...")
+                        
+                        # ШАГ 3: Отправляем запрос с ID картинки
                         response = client.chat.completions.create(
-                            model="GigaChat-Max", # Если не сработает, попробуйте "GigaChat-Pro"
+                            model="GigaChat-2-Max", # Используем новую модель
                             messages=[
                                 {"role": "user", "content": [
                                     {"type": "text", "text": system_prompt},
-                                    {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{base64_image}"}}
+                                    {"type": "image_url", "image_url": {"url": file_id}} # Передаем ID файла!
                                 ]}
                             ],
                             temperature=0.1
                         )
                         answer = response.choices[0].message.content
                         
-                        # Очистка от случайных символов
                         clean_json = re.sub(r'```json\n?|\n?```', '', answer).strip()
                         food_data = json.loads(clean_json)
                         
@@ -251,10 +274,8 @@ with tab1:
 
                     except json.JSONDecodeError:
                         st.error("Ошибка: нейросеть вернула кривой JSON. Попробуйте сфотографировать еще раз.")
-                        st.code(answer)
                     except Exception as e:
                         st.error(f"Ошибка распознавания: {e}")
-                        st.info("Если ошибка 400 - ваш тариф не поддерживает картинки. Попробуйте сменить модель на 'GigaChat-Pro' в коде.")
 
 # --- ВКЛАДКА 2: ДНЕВНИК ---
 with tab2:
