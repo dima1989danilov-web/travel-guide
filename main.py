@@ -9,7 +9,6 @@ import re
 from PIL import Image
 import io
 from datetime import date
-import time
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
@@ -39,7 +38,6 @@ st.markdown("""
         background-color: #1B5E20;
         color: white;
     }
-    /* Увеличиваем окно камеры */
     div[data-testid="stCameraInput"] {
         border: 3px solid #2E7D32;
         border-radius: 15px;
@@ -59,7 +57,6 @@ st.markdown("""
 
 st.title("🥗 AI-Диетолог и Дневник Питания")
 
-# --- ИНИЦИАЛИЗАЦИЯ ПАМЯТИ ---
 if 'history' not in st.session_state:
     st.session_state['history'] = []
 if 'profile' not in st.session_state:
@@ -124,7 +121,6 @@ with st.sidebar:
         gender = st.radio("Пол", ["Мужской", "Женский"])
         age = st.number_input("Возраст", 10, 100, 30)
         weight = st.number_input("Вес (кг)", 30, 200, 70)
-        # Изменили рост на целые числа!
         height = st.number_input("Рост (см)", 100, 250, 175)
         activity = st.selectbox("Активность", [
             "Сидячий (мало движений)", 
@@ -154,7 +150,6 @@ tab1, tab2 = st.tabs(["📸 Сканер еды", "📊 Дневник пита�
 with tab1:
     st.subheader("Сфотографируйте блюдо")
     
-    # Камера на 60% ширины, загрузка файла на 40%
     col_cam, col_info = st.columns([3, 2])
     
     with col_cam:
@@ -182,7 +177,7 @@ with tab1:
                     system_prompt = """
                     Ты — профессиональный нутрициолог. Посмотри на фото еды. Определи блюдо и посчитай его БЖУ и калорийность на 100 грамм.
                     Оцени общий вес порции на фото (в граммах).
-                    Верни ответ СТРОГО в формате JSON (без лишнего текста, без markdown-разметки, без ```json):
+                    Верни ответ СТРОГО в формате JSON (без лишнего текста, без markdown-разметки):
                     {
                       "dish_name": "Название блюда",
                       "total_weight_g": 250,
@@ -194,7 +189,7 @@ with tab1:
                     """
                     
                     try:
-                        # ШАГ 1: Готовим картинку и загружаем её через Files API GigaChat
+                        # 1. Загружаем файл в хранилище GigaChat
                         buffered = io.BytesIO()
                         image.save(buffered, format="JPEG")
                         img_bytes = buffered.getvalue()
@@ -203,7 +198,6 @@ with tab1:
                         headers = {'Authorization': f'Bearer {token}'}
                         files_url = "https://api.giga.chat/v1/files"
                         
-                        # Загружаем файл
                         files = {'file': ('food.jpg', img_bytes, 'image/jpeg')}
                         data = {'purpose': 'general'}
                         upload_resp = requests.post(files_url, headers=headers, files=files, data=data, verify=False)
@@ -214,28 +208,17 @@ with tab1:
                             
                         file_id = upload_resp.json()['id']
                         
-                        # ШАГ 2: Ждем, пока сервер обработает изображение (максимум 10 секунд)
-                        status_placeholder = st.empty()
-                        status_placeholder.info("Сервер обрабатывает фото...")
-                        
-                        for _ in range(10):
-                            status_resp = requests.get(f"{files_url}/{file_id}", headers=headers, verify=False)
-                            if status_resp.json().get('status') == 'success':
-                                status_placeholder.empty()
-                                break
-                            time.sleep(1)
-                        else:
-                            status_placeholder.empty()
-                            st.warning("Обработка фото заняла слишком много времени, пробуем отправить...")
-                        
-                        # ШАГ 3: Отправляем запрос с ID картинки
+                        # 2. Передаем file_id в массиве attachments согласно документации GigaChat
                         response = client.chat.completions.create(
-                            model="GigaChat-2-Max", # Используем новую модель
+                            model="GigaChat-2-Max",
                             messages=[
-                                {"role": "user", "content": [
-                                    {"type": "text", "text": system_prompt},
-                                    {"type": "image_url", "image_url": {"url": file_id}} # Передаем ID файла!
-                                ]}
+                                {
+                                    "role": "user", 
+                                    "content": [
+                                        {"type": "text", "text": system_prompt}
+                                    ],
+                                    "attachments": [file_id]
+                                }
                             ],
                             temperature=0.1
                         )
