@@ -6,26 +6,42 @@ import urllib3
 import httpx
 import json
 import re
-import folium
-import folium.plugins as plugins
-from streamlit_folium import st_folium
-from statistics import mean
-from geopy.geocoders import Nominatim
-from geopy.exc import GeocoderTimedOut
+import base64
+from PIL import Image
+import io
+from datetime import datetime, date, timedelta
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
-st.set_page_config(page_title="ИИ-Гид", layout="wide", page_icon="🗺️")
+st.set_page_config(page_title="AI-Диетолог", layout="wide", page_icon="🥗")
 
-st.title("🗺️ Умный туристический гид")
-st.write("Введите город и ваши интересы, а я составлю маршрут и покажу его на карте!")
+# --- КРАСИВЫЙ ДИЗАЙН (CSS) ---
+st.markdown("""
+<style>
+    .stMetric {
+        background-color: #f0f2f6;
+        padding: 15px;
+        border-radius: 10px;
+        box-shadow: 0 4px 6px rgba(0,0,0,0.1);
+    }
+    .stButton>button {
+        width: 100%;
+        border-radius: 8px;
+        font-weight: bold;
+    }
+    h1 { color: #2E7D32; }
+</style>
+""", unsafe_allow_html=True)
 
-if 'city_input' not in st.session_state:
-    st.session_state['city_input'] = "Москва"
-if 'interests_input' not in st.session_state:
-    st.session_state['interests_input'] = "Архитектура, кофейни, парки"
+st.title("🥗 AI-Диетолог и Дневник Питания")
 
-# --- Подключение к GigaChat ---
+# --- ИНИЦИАЛИЗАЦИЯ ПАМЯТИ ---
+if 'history' not in st.session_state:
+    st.session_state['history'] = [] # Здесь храним всю съеденную еду
+if 'profile' not in st.session_state:
+    st.session_state['profile'] = None
+
+# --- ПОДКЛЮЧЕНИЕ К GIGACHAT ---
 @st.cache_resource(ttl=1500, show_spinner=False)
 def get_gigachat_client():
     try:
@@ -48,119 +64,190 @@ def get_gigachat_client():
 
 client = get_gigachat_client()
 
-# --- Ввод данных пользователем ---
-with st.form("route_form"):
-    col1, col2 = st.columns(2)
-    with col1:
-        city = st.text_input("В каком городе планируете прогулку?", key="city_input")
-    with col2:
-        interests = st.text_input("Ваши интересы?", key="interests_input")
-    
-    submit_btn = st.form_submit_button("Построить маршрут", type="primary")
-
-# --- Логика генерации ---
-if submit_btn:
-    if not city:
-        st.warning("Пожалуйста, введите город.")
+# --- РАСЧЕТ НОРМ (Формула Миффлина-Сан Жеора) ---
+def calculate_norms(profile):
+    w, h, a = profile['weight'], profile['height'], profile['age']
+    if profile['gender'] == "Мужской":
+        bmr = (10 * w) + (6.25 * h) - (5 * a) + 5
     else:
-        with st.spinner("Определяем координаты города и прокладываем маршрут..."):
-            # 1. Определяем реальные координаты города через OpenStreetMap
-            geolocator = Nominatim(user_agent="travel_guide_app")
-            city_coords = None
-            try:
-                location = geolocator.geocode(city + ", Россия", timeout=10)
-                if location:
-                    city_coords = (location.latitude, location.longitude)
-            except Exception:
-                pass # Если не удалось найти, работаем по-старому
-
-            # Если нашли координаты города, передаем их ИИ в промпт
-            coords_prompt = ""
-            if city_coords:
-                coords_prompt = f"Центр города {city} находится по координатам {city_coords[0]}, {city_coords[1]}. Ищи места СТРОГО в радиусе 10 км от этой точки."
-
-            system_prompt = f"""
-            Ты — профессиональный туристический гид. Составь логичный пеший маршрут по городу {city} на основе интересов: {interests}.
-            {coords_prompt}
-            КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО использовать места из Москвы, если пользователь запросил {city}!
-            Верни ответ СТРОГО в формате JSON (без лишнего текста, без markdown-разметки ```json).
-            Формат:
-            [
-              {{"name": "Название места 1", "lat": 55.3838, "lon": 36.7242, "desc": "Краткое описание"}},
-              {{"name": "Название места 2", "lat": 55.3845, "lon": 36.7280, "desc": "Краткое описание"}}
-            ]
-            Сделай 4-5 точек. Используй реальные координаты (широту и долготу) этих мест.
-            """
-            
-            try:
-                response = client.chat.completions.create(
-                    model="GigaChat-2",
-                    messages=[{"role": "user", "content": system_prompt}],
-                    temperature=0.1 # Снизили до минимума для точности
-                )
-                answer = response.choices[0].message.content
-                
-                clean_json = re.sub(r'```json\n?|\n?```', '', answer).strip()
-                places = json.loads(clean_json)
-                
-                if len(places) > 0:
-                    st.session_state['route_places'] = places
-                    st.session_state['route_city'] = city
-                    st.session_state['city_coords'] = city_coords
-                else:
-                    st.error("ИИ не смог найти места. Попробуйте изменить интересы.")
-                    if 'route_places' in st.session_state:
-                        del st.session_state['route_places']
-                    
-            except json.JSONDecodeError:
-                st.error("Ошибка формата: ИИ вернул данные не в том виде. Попробуйте еще раз.")
-                st.write("Ответ ИИ:", answer)
-            except Exception as e:
-                st.error(f"Произошла ошибка: {e}")
-
-# --- Отрисовка результатов ---
-if 'route_places' in st.session_state and st.session_state['route_places']:
-    places = st.session_state['route_places']
-    st.success(f"Маршрут по городу {st.session_state.get('route_city', '')} готов!")
+        bmr = (10 * w) + (6.25 * h) - (5 * a) - 161
     
-    st.subheader("📍 Ваш маршрут:")
-    for i, place in enumerate(places):
-        st.write(f"**{i+1}. {place['name']}** — {place['desc']}")
+    activity_multipliers = {
+        "Сидячий (мало движений)": 1.2,
+        "Легкая активность (1-3 дня/нед)": 1.375,
+        "Средняя активность (3-5 дней/нед)": 1.55,
+        "Высокая активность (6-7 дней/нед)": 1.725
+    }
+    tdee = bmr * activity_multipliers[profile['activity']]
     
-    # Берем координаты города для центра карты (если они есть)
-    saved_city_coords = st.session_state.get('city_coords')
-    
-    if saved_city_coords:
-        # Если нашли город, ставим карту ровно на него
-        center_lat, center_lon = saved_city_coords
+    if profile['goal'] == "Похудеть":
+        target_cal = tdee - 500
+    elif profile['goal'] == "Набрать массу":
+        target_cal = tdee + 500
     else:
-        # Иначе берем среднее от точек ИИ
-        center_lat = mean([p['lat'] for p in places])
-        center_lon = mean([p['lon'] for p in places])
-    
-    m = folium.Map(location=[center_lat, center_lon], zoom_start=14)
-    
-    # Кнопка "Показать мое местоположение"
-    plugins.LocateControl(
-        position='topleft',
-        drawCircle=True,
-        strings={"title": "Показать мое местоположение"}
-    ).add_to(m)
-    
-    coordinates = []
-    for i, place in enumerate(places):
-        coordinates.append([place['lat'], place['lon']])
+        target_cal = tdee
         
-        folium.Marker(
-            location=[place['lat'], place['lon']],
-            popup=f"<b>{i+1}. {place['name']}</b><br>{place['desc']}",
-            tooltip=place['name'],
-            icon=folium.Icon(color='red', icon='info-sign')
-        ).add_to(m)
+    # Распределение БЖУ (25% белки, 30% жиры, 45% углеводы)
+    protein = (target_cal * 0.25) / 4
+    fat = (target_cal * 0.30) / 9
+    carbs = (target_cal * 0.45) / 4
     
-    folium.PolyLine(coordinates, color="blue", weight=3, opacity=0.8).add_to(m)
+    return int(target_cal), int(protein), int(fat), int(carbs)
+
+# --- БОКОВАЯ ПАНЕЛЬ: АНКЕТА ---
+with st.sidebar:
+    st.header("👤 Ваш профиль")
+    with st.form("profile_form"):
+        gender = st.radio("Пол", ["Мужской", "Женский"])
+        age = st.number_input("Возраст", 10, 100, 30)
+        weight = st.number_input("Вес (кг)", 30.0, 200.0, 70.0, step=0.5)
+        height = st.number_input("Рост (см)", 100.0, 250.0, 175.0)
+        activity = st.selectbox("Активность", [
+            "Сидячий (мало движений)", 
+            "Легкая активность (1-3 дня/нед)", 
+            "Средняя активность (3-5 дней/нед)", 
+            "Высокая активность (6-7 дней/нед)"
+        ])
+        goal = st.selectbox("Цель", ["Похудеть", "Поддерживать вес", "Набрать массу"])
+        
+        if st.form_submit_button("Рассчитать норму", type="primary"):
+            st.session_state['profile'] = {
+                "gender": gender, "age": age, "weight": weight, 
+                "height": height, "activity": activity, "goal": goal
+            }
+            st.success("Профиль сохранен!")
+
+# Если профиль не заполнен, показываем заглушку
+if not st.session_state['profile']:
+    st.info("👈 Пожалуйста, заполните ваш профиль в левой панели, чтобы рассчитать дневную норму калорий и БЖУ.")
+    st.stop()
+
+# Считаем нормы на основе профиля
+target_cal, target_prot, target_fat, target_carb = calculate_norms(st.session_state['profile'])
+
+# --- ОСНОВНОЙ ИНТЕРФЕЙС: ВКЛАДКИ ---
+tab1, tab2 = st.tabs(["📸 Сканер еды", "📊 Дневник питания"])
+
+# --- ВКЛАДКА 1: СКАНЕР ---
+with tab1:
+    st.subheader("Сфотографируйте блюдо или загрузите фото")
     
-    if len(coordinates) > 1:
-        m.fit_bounds(coordinates)
+    img_file = st.camera_input("Сделать фото")
+    if not img_file:
+        img_file = st.file_uploader("Или загрузите изображение", type=["jpg", "jpeg", "png"])
+        
+    if img_file is not None:
+        # Подготовка картинки
+        image = Image.open(img_file)
+        image = image.convert('RGB')
+        buffered = io.BytesIO()
+        image.save(buffered, format="JPEG")
+        base64_image = base64.b64encode(buffered.getvalue()).decode('utf-8')
+        
+        st.image(image, caption="Ваше блюдо", width=300)
+        
+        if st.button("🔍 Проанализировать блюдо", type="primary"):
+            with st.spinner("AI-Диетолог изучает фото..."):
+                system_prompt = """
+                Ты — профессиональный нутрициолог. Посмотри на фото еды. Определи блюдо и посчитай его БЖУ и калорийность на 100 грамм.
+                Также оцени общий вес порции на фото (в граммах).
+                Верни ответ СТРОГО в JSON формате:
+                {
+                  "dish_name": "Название блюда",
+                  "total_weight_g": 250,
+                  "calories_100g": 150,
+                  "protein_100g": 10.5,
+                  "fat_100g": 5.2,
+                  "carbs_100g": 20.1
+                }
+                """
+                try:
+                    response = client.chat.completions.create(
+                        model="GigaChat-Pro", # Для фото нужна Pro или Max
+                        messages=[
+                            {"role": "user", "content": [
+                                {"type": "text", "text": system_prompt},
+                                {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{base64_image}"}}
+                            ]}
+                        ],
+                        temperature=0.1
+                    )
+                    answer = response.choices[0].message.content
+                    clean_json = re.sub(r'```json\n?|\n?```', '', answer).strip()
+                    food_data = json.loads(clean_json)
+                    
+                    # Пересчитываем БЖУ на общий вес порции
+                    weight = food_data.get('total_weight_g', 100)
+                    mult = weight / 100.0
+                    
+                    total_cal = int(food_data.get('calories_100g', 0) * mult)
+                    total_prot = round(food_data.get('protein_100g', 0) * mult, 1)
+                    total_fat = round(food_data.get('fat_100g', 0) * mult, 1)
+                    total_carb = round(food_data.get('carbs_100g', 0) * mult, 1)
+                    
+                    st.success(f"Блюдо распознано: **{food_data['dish_name']}** (порция ~{weight} г)")
+                    
+                    # Красивые карточки
+                    c1, c2, c3, c4 = st.columns(4)
+                    c1.metric("Ккал", total_cal)
+                    c2.metric("Белки", f"{total_prot} г")
+                    c3.metric("Жиры", f"{total_fat} г")
+                    c4.metric("Углеводы", f"{total_carb} г")
+                    
+                    # Кнопка добавления в дневник
+                    if st.button("✅ Добавить в дневник", type="primary"):
+                        st.session_state['history'].append({
+                            "date": str(date.today()),
+                            "name": food_data['dish_name'],
+                            "cal": total_cal,
+                            "prot": total_prot,
+                            "fat": total_fat,
+                            "carb": total_carb
+                        })
+                        st.toast("Добавлено в дневник!", icon="✅")
+                        st.rerun() # Обновляем страницу, чтобы обновить статистику
+
+                except Exception as e:
+                    st.error(f"Ошибка распознавания: {e}")
+
+# --- ВКЛАДКА 2: ДНЕВНИК И СТАТИСТИКА ---
+with tab2:
+    st.subheader("📊 Статистика за сегодня")
     
-    st_folium(m, width=800, height=500, returned_objects=[])
+    today_str = str(date.today())
+    # Фильтруем историю только за сегодня
+    today_food = [item for item in st.session_state['history'] if item['date'] == today_str]
+    
+    # Считаем съеденное
+    eaten_cal = sum(item['cal'] for item in today_food)
+    eaten_prot = sum(item['prot'] for item in today_food)
+    eaten_fat = sum(item['fat'] for item in today_food)
+    eaten_carb = sum(item['carb'] for item in today_food)
+    
+    # Вывод прогресса
+    col1, col2, col3, col4 = st.columns(4)
+    
+    def show_progress(col, label, eaten, target, unit=""):
+        col.metric(f"{label}", f"{eaten} / {target} {unit}", f"Осталось: {max(0, target - eaten)}")
+        progress = min(eaten / target, 1.0) if target > 0 else 0
+        col.progress(progress)
+        
+    show_progress(col1, "Калории", eaten_cal, target_cal, "ккал")
+    show_progress(col2, "Белки", eaten_prot, target_prot, "г")
+    show_progress(col3, "Жиры", eaten_fat, target_fat, "г")
+    show_progress(col4, "Углеводы", eaten_carb, target_carb, "г")
+    
+    st.divider()
+    
+    st.subheader("🍽 Что я съел сегодня:")
+    if today_food:
+        for i, item in enumerate(today_food):
+            with st.expander(f"{item['name']} — {item['cal']} ккал"):
+                st.write(f"Б: {item['prot']} г | Ж: {item['fat']} г | У: {item['carb']} г")
+    else:
+        st.info("Вы пока ничего не добавили. Сфотографируйте еду во вкладке «Сканер»!")
+        
+    # Кнопка очистки истории (на случай ошибок)
+    if st.button("Очистить дневник"):
+        st.session_state['history'] = []
+        st.rerun()
