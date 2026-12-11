@@ -1,14 +1,13 @@
 import streamlit as st
-from openai import OpenAI
 import requests
 import uuid
 import urllib3
-import httpx
 import json
 import re
 from PIL import Image
 import io
 from datetime import date
+import time
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
@@ -38,12 +37,13 @@ st.markdown("""
         background-color: #1B5E20;
         color: white;
     }
+    /* Делаем окно камеры максимально широким и красивым */
     div[data-testid="stCameraInput"] {
-        border: 3px solid #2E7D32;
+        border: 4px solid #2E7D32;
         border-radius: 15px;
         padding: 10px;
-        background-color: #ffffff;
-        box-shadow: 0 8px 16px rgba(0,0,0,0.1);
+        background-color: #f9f9f9;
+        box-shadow: 0 8px 16px rgba(0,0,0,0.2);
     }
     div[data-testid="stCameraInput"] video, 
     div[data-testid="stCameraInput"] img {
@@ -62,9 +62,9 @@ if 'history' not in st.session_state:
 if 'profile' not in st.session_state:
     st.session_state['profile'] = None
 
-# --- ПОДКЛЮЧЕНИЕ К GIGACHAT ---
+# --- ПОЛУЧЕНИЕ ТОКЕНА GIGACHAT ---
 @st.cache_resource(ttl=1500, show_spinner=False)
-def get_gigachat_client():
+def get_gigachat_token():
     try:
         auth_key = st.secrets["GIGACHAT_AUTH_KEY"]
         auth_url = "https://ngw.devices.sberbank.ru:9443/api/v2/oauth"
@@ -76,14 +76,12 @@ def get_gigachat_client():
             'Authorization': f'Basic {auth_key}'
         }
         token_response = requests.post(auth_url, headers=headers, data=payload, verify=False)
-        access_token = token_response.json()['access_token']
-        http_client = httpx.Client(verify=False)
-        return OpenAI(api_key=access_token, base_url="https://api.giga.chat/v1", http_client=http_client)
+        return token_response.json()['access_token']
     except Exception as e:
         st.error(f"Ошибка подключения GigaChat: {e}")
         st.stop()
 
-client = get_gigachat_client()
+token = get_gigachat_token()
 
 # --- РАСЧЕТ НОРМ ---
 def calculate_norms(profile):
@@ -150,17 +148,15 @@ tab1, tab2 = st.tabs(["📸 Сканер еды", "📊 Дневник пита�
 with tab1:
     st.subheader("Сфотографируйте блюдо")
     
-    col_cam, col_info = st.columns([3, 2])
+    # Камера теперь занимает 80% ширины
+    col_cam, _ = st.columns([4, 1])
     
     with col_cam:
         img_file = st.camera_input("Наведите камеру на еду", label_visibility="collapsed")
         
-    with col_info:
-        st.write("### Или загрузите фото")
-        uploaded_file = st.file_uploader("Выберите файл с устройства", type=["jpg", "jpeg", "png"])
-        
-        if uploaded_file is not None:
-            img_file = uploaded_file
+    uploaded_file = st.file_uploader("Или загрузите готовое фото", type=["jpg", "jpeg", "png"])
+    if uploaded_file is not None:
+        img_file = uploaded_file
             
     if img_file is not None:
         image = Image.open(img_file)
@@ -194,7 +190,6 @@ with tab1:
                         image.save(buffered, format="JPEG")
                         img_bytes = buffered.getvalue()
                         
-                        token = client.api_key
                         headers = {'Authorization': f'Bearer {token}'}
                         files_url = "https://api.giga.chat/v1/files"
                         
@@ -208,22 +203,36 @@ with tab1:
                             
                         file_id = upload_resp.json()['id']
                         
-                        # 2. Передаем file_id в массиве attachments согласно документации GigaChat
-                        response = client.chat.completions.create(
-                            model="GigaChat-2-Max",
-                            messages=[
+                        # Ждем обработки файла (GigaChat нужно время)
+                        time.sleep(2)
+                        
+                        # 2. ОТПРАВЛЯЕМ ЗАПРОС НАПРЯМУЮ (обходим библиотеку openai)
+                        chat_url = "https://api.giga.chat/v1/chat/completions"
+                        chat_headers = {
+                            "Authorization": f"Bearer {token}",
+                            "Content-Type": "application/json"
+                        }
+                        
+                        # Тот самый идеальный JSON, который ждет GigaChat
+                        chat_payload = {
+                            "model": "GigaChat-2-Max",
+                            "messages": [
                                 {
-                                    "role": "user", 
-                                    "content": [
-                                        {"type": "text", "text": system_prompt}
-                                    ],
+                                    "role": "user",
+                                    "content": system_prompt,
                                     "attachments": [file_id]
                                 }
                             ],
-                            temperature=0.1
-                        )
-                        answer = response.choices[0].message.content
+                            "temperature": 0.1
+                        }
                         
+                        chat_resp = requests.post(chat_url, headers=chat_headers, json=chat_payload, verify=False)
+                        
+                        if chat_resp.status_code != 200:
+                            st.error(f"Ошибка нейросети: {chat_resp.text}")
+                            st.stop()
+                            
+                        answer = chat_resp.json()['choices'][0]['message']['content']
                         clean_json = re.sub(r'```json\n?|\n?```', '', answer).strip()
                         food_data = json.loads(clean_json)
                         
@@ -256,7 +265,7 @@ with tab1:
                             st.rerun()
 
                     except json.JSONDecodeError:
-                        st.error("Ошибка: нейросеть вернула кривой JSON. Попробуйте сфотографировать еще раз.")
+                        st.error("Ошибка: нейросеть вернула кривой ответ. Попробуйте сфотографировать еще раз.")
                     except Exception as e:
                         st.error(f"Ошибка распознавания: {e}")
 
