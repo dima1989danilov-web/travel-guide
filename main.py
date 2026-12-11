@@ -18,18 +18,43 @@ st.set_page_config(page_title="AI-Диетолог", layout="wide", page_icon="�
 # --- КРАСИВЫЙ ДИЗАЙН (CSS) ---
 st.markdown("""
 <style>
+    /* Стили для карточек с цифрами */
     .stMetric {
         background-color: #f0f2f6;
         padding: 15px;
         border-radius: 10px;
         box-shadow: 0 4px 6px rgba(0,0,0,0.1);
     }
+    /* Стили для главной кнопки анализа */
     .stButton>button {
         width: 100%;
         border-radius: 8px;
         font-weight: bold;
         background-color: #2E7D32;
         color: white;
+        border: none;
+        padding: 15px 0;
+        font-size: 18px;
+        transition: 0.3s;
+    }
+    .stButton>button:hover {
+        background-color: #1B5E20;
+        color: white;
+    }
+    /* Увеличиваем окно камеры и делаем ему красивую рамку */
+    div[data-testid="stCameraInput"] {
+        border: 3px solid #2E7D32;
+        border-radius: 15px;
+        padding: 10px;
+        background-color: #ffffff;
+        box-shadow: 0 8px 16px rgba(0,0,0,0.1);
+    }
+    /* Делаем изображение камеры максиммально широким */
+    div[data-testid="stCameraInput"] video, 
+    div[data-testid="stCameraInput"] img {
+        border-radius: 10px;
+        width: 100% !important;
+        height: auto !important;
     }
     h1 { color: #2E7D32; }
 </style>
@@ -61,7 +86,7 @@ def get_gigachat_client():
         http_client = httpx.Client(verify=False)
         return OpenAI(api_key=access_token, base_url="https://api.giga.chat/v1", http_client=http_client)
     except Exception as e:
-        st.error(f"Ошибка GigaChat: {e}")
+        st.error(f"Ошибка подключения GigaChat: {e}")
         st.stop()
 
 client = get_gigachat_client()
@@ -131,31 +156,43 @@ tab1, tab2 = st.tabs(["📸 Сканер еды", "📊 Дневник пита�
 with tab1:
     st.subheader("Сфотографируйте блюдо")
     
-    # Делаем три колонки, чтобы камера была по центру и не растягивалась на весь экран
-    col_cam1, col_cam2, col_cam3 = st.columns([1, 2, 1])
+    # Делаем две колонки. Камера будет занимать 60% экрана, чтобы была большой.
+    col_cam, col_info = st.columns([3, 2])
     
-    with col_cam2:
-        # Камера
-        img_file = st.camera_input("Нажмите на кнопку съемки в окне ниже", label_visibility="collapsed")
+    with col_cam:
+        # Камера с красивой рамкой (за счет CSS выше)
+        img_file = st.camera_input("Наведите камеру на еду", label_visibility="collapsed")
         
-        if not img_file:
-            img_file = st.file_uploader("Или загрузите готовое фото из галереи", type=["jpg", "jpeg", "png"])
+    with col_info:
+        st.write("### Или загрузите фото")
+        uploaded_file = st.file_uploader("Выберите файл с устройства", type=["jpg", "jpeg", "png"])
+        
+        # Приоритет отдаем загруженному файлу, если он есть
+        if uploaded_file is not None:
+            img_file = uploaded_file
             
-        if img_file is not None:
-            image = Image.open(img_file)
-            image = image.convert('RGB')
-            buffered = io.BytesIO()
-            image.save(buffered, format="JPEG")
-            base64_image = base64.b64encode(buffered.getvalue()).decode('utf-8')
-            
+    if img_file is not None:
+        image = Image.open(img_file)
+        image = image.convert('RGB')
+        buffered = io.BytesIO()
+        image.save(buffered, format="JPEG")
+        
+        # ОЧИЩАЕМ BASE64 ОТ ЛИШНИХ СИМВОЛОВ (частая причина ошибки 400)
+        base64_image = base64.b64encode(buffered.getvalue()).decode('utf-8').strip()
+        
+        st.divider()
+        
+        # Показываем картинку по центру
+        _, col_img, _ = st.columns([1, 2, 1])
+        with col_img:
             st.image(image, caption="Ваше блюдо", use_container_width=True)
             
             if st.button("🔍 Проанализировать блюдо", type="primary"):
                 with st.spinner("AI-Диетолог изучает фото..."):
                     system_prompt = """
                     Ты — профессиональный нутрициолог. Посмотри на фото еды. Определи блюдо и посчитай его БЖУ и калорийность на 100 грамм.
-                    Также оцени общий вес порции на фото (в граммах).
-                    Верни ответ СТРОГО в JSON формате (без лишнего текста, без markdown):
+                    Оцени общий вес порции на фото (в граммах).
+                    Верни ответ СТРОГО в формате JSON (без лишнего текста, без markdown-разметки, без ```json):
                     {
                       "dish_name": "Название блюда",
                       "total_weight_g": 250,
@@ -166,9 +203,10 @@ with tab1:
                     }
                     """
                     try:
-                        # Используем модель GigaChat-2-Max (она точно видит фото)
+                        # Пробуем модель GigaChat-Max (или GigaChat-Pro)
+                        # Библиотека openai отправляет картинку как data:image/jpeg;base64,...
                         response = client.chat.completions.create(
-                            model="GigaChat-2-Max",
+                            model="GigaChat-Max", # Если не сработает, попробуйте "GigaChat-Pro"
                             messages=[
                                 {"role": "user", "content": [
                                     {"type": "text", "text": system_prompt},
@@ -178,6 +216,8 @@ with tab1:
                             temperature=0.1
                         )
                         answer = response.choices[0].message.content
+                        
+                        # Очистка от случайных символов
                         clean_json = re.sub(r'```json\n?|\n?```', '', answer).strip()
                         food_data = json.loads(clean_json)
                         
@@ -209,9 +249,12 @@ with tab1:
                             st.toast("Добавлено в дневник!", icon="✅")
                             st.rerun()
 
+                    except json.JSONDecodeError:
+                        st.error("Ошибка: нейросеть вернула кривой JSON. Попробуйте сфотографировать еще раз.")
+                        st.code(answer)
                     except Exception as e:
                         st.error(f"Ошибка распознавания: {e}")
-                        st.write("Проверьте, поддерживает ли ваш тариф модель GigaChat-2-Max.")
+                        st.info("Если ошибка 400 - ваш тариф не поддерживает картинки. Попробуйте сменить модель на 'GigaChat-Pro' в коде.")
 
 # --- ВКЛАДКА 2: ДНЕВНИК ---
 with tab2:
@@ -246,6 +289,6 @@ with tab2:
     else:
         st.info("Вы пока ничего не добавили. Сфотографируйте еду во вкладке «Сканер»!")
         
-    if st.button("Очистить дневник"):
+    if st.button("Очистить дневник", type="secondary"):
         st.session_state['history'] = []
         st.rerun()
